@@ -2,6 +2,7 @@ import { Inject, Injectable, type OnApplicationBootstrap } from "@nestjs/common"
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import type { InstanceWrapper } from "@nestjs/core/injector/instance-wrapper";
 import {
+  MAPPED_TOOLS_TOKEN,
   MODULE_CONFIG_TOKEN,
   TOOL_CONTAINER_TOKEN,
   TOOL_PARAM_METAKEY,
@@ -27,6 +28,8 @@ export class LlmToolsLoader implements OnApplicationBootstrap {
     private readonly reflector: Reflector,
     @Inject(TOOL_CONTAINER_TOKEN)
     private readonly container: LlmToolDefinition[],
+    @Inject(MAPPED_TOOLS_TOKEN)
+    private readonly mapped: Record<string, MappedToolDefinition>,
     @Inject(MODULE_CONFIG_TOKEN)
     private readonly moduleOptions: { prefixClassName: boolean },
   ) {}
@@ -57,7 +60,6 @@ export class LlmToolsLoader implements OnApplicationBootstrap {
           .filter(([, v]) => v !== undefined),
       );
 
-      const mapped: Record<string, MappedToolDefinition> = {};
       const defs = Object.entries(definedTools).map(([methodName, options]) => {
         const params = paramsData[methodName] as Record<string, LlmToolParam>;
         const m = {
@@ -81,7 +83,7 @@ export class LlmToolsLoader implements OnApplicationBootstrap {
           ]),
         );
 
-        mapped[m.name] = {
+        this.mapped[m.name] = {
           ...m,
           handler: provider.instance[methodName],
           handlerParamLen: paramLengths,

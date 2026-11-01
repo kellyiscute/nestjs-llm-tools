@@ -1,5 +1,5 @@
 import z from "zod";
-import { MODULE_CONFIG_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/constants";
+import { MAPPED_TOOLS_TOKEN, MODULE_CONFIG_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/constants";
 import { LlmTool, ToolParam } from "../lib/decorators";
 import { LlmToolsLoader } from "../lib/llm-tools.loader";
 import { DiscoveryModule } from "@nestjs/core";
@@ -22,6 +22,7 @@ describe("llm-tools.loader", () => {
       imports: [DiscoveryModule],
       providers: [
         { provide: TOOL_CONTAINER_TOKEN, useValue: [] },
+        { provide: MAPPED_TOOLS_TOKEN, useValue: {} },
         { provide: MODULE_CONFIG_TOKEN, useValue: { prefixClassName: true } },
         MockToolService,
         LlmToolsLoader,
