@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { z } from "zod";
 import { MAPPED_TOOLS_TOKEN, TOOL_CONTAINER_TOKEN } from "./constants";
-import type { LlmToolDefinition, MappedToolDefinition } from "./types";
+import type { LlmToolDefinition, LlmToolParam, MappedToolDefinition } from "./types";
 import type { ChatCompletionFunctionTool } from "openai/resources/index.mjs";
 import { type JSONSchema } from "json-schema-typed";
 
@@ -66,25 +67,49 @@ export class LlmToolsService {
     return [...this.container];
   }
 
-  convertToolParamsToJsonSchema(toolParams: LlmToolDefinition["parameters"]) {
-    const params: Record<string, JSONSchema> = {};
-
-    for (const p of Object.values(toolParams)) {
-      if (typeof p.type === "string") {
-        params[p.name] = {
-          description: p.description,
-          type: p.type,
-        };
-      } else {
-        const schema = p.type.toJSONSchema() as any;
-        params[p.name] = schema;
+  private toZodParamSchema(param: LlmToolParam): z.ZodType {
+    let schema: z.ZodType;
+    if (typeof param.type === "string") {
+      switch (param.type) {
+        case "string":
+          schema = z.string();
+          break;
+        case "number":
+          schema = z.number();
+          break;
+        case "boolean":
+          schema = z.boolean();
+          break;
+        default:
+          throw new Error(
+            `Unsupported primitive parameter type "${param.type}" for "${param.name}".`,
+          );
       }
+    } else {
+      schema = param.type;
     }
-    return {
-      type: "object",
-      properties: params,
-      required: Array.from(Object.keys(params)),
-      additionalProperties: false,
+
+    return param.description === undefined ? schema : schema.describe(param.description);
+  }
+
+  convertToolParamsToJsonSchema(toolParams: LlmToolDefinition["parameters"]) {
+    const shape: Record<string, z.ZodType> = Object.create(null);
+
+    for (const p of Object.values(toolParams ?? {})) {
+      shape[p.name] = this.toZodParamSchema(p);
+    }
+
+    const jsonSchema = z.toJSONSchema(z.strictObject(shape), {
+      io: "input",
+      target: "draft-7",
+    }) as Record<string, unknown>;
+    delete jsonSchema.$schema;
+
+    return jsonSchema as {
+      type: "object";
+      properties: Record<string, JSONSchema>;
+      required?: string[];
+      additionalProperties: false;
     };
   }
 
@@ -144,13 +169,15 @@ export class LlmToolsService {
    * ```
    */
   callTool(name: string, params: Record<string, unknown>, inject?: Record<number, unknown>) {
-    const tool = this.tools[name];
+    const tool = Object.hasOwn(this.tools, name) ? this.tools[name] : undefined;
     if (!tool) {
       throw new Error(`No llm tool with name "${name}" found.`);
     }
     const preppedParams: unknown[] = new Array(tool.handlerParamLen);
     for (const paramKey in params) {
-      const paramIndex = tool.parameters[paramKey]?.paramIndex;
+      const paramIndex = Object.hasOwn(tool.parameters, paramKey)
+        ? tool.parameters[paramKey]?.paramIndex
+        : undefined;
       if (paramIndex == null) {
         throw new Error(
           `Unable to inject param with name "${paramKey}" for tool "${name}": No definition found.`,

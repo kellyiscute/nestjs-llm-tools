@@ -1,6 +1,5 @@
-import { Inject, Injectable, type OnApplicationBootstrap } from "@nestjs/common";
+import { Inject, Injectable, Scope, type OnModuleInit } from "@nestjs/common";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
-import type { InstanceWrapper } from "@nestjs/core/injector/instance-wrapper";
 import {
   MAPPED_TOOLS_TOKEN,
   MODULE_CONFIG_TOKEN,
@@ -8,20 +7,18 @@ import {
   TOOL_PARAM_METAKEY,
   TOOLS_METAKEY,
 } from "./constants";
+import type { LlmToolsModuleOptions } from "./llm-tools.module";
 import type {
   LlmToolDefinition,
   LlmToolParam,
   MappedToolDefinition,
   MappedToolParam,
-  ToolParamOptions,
 } from "./types";
 
-function providerFilter(wrapper: InstanceWrapper) {
-  return !wrapper.isAlias && wrapper.instance;
-}
+const FORBIDDEN_PARAM_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 
 @Injectable()
-export class LlmToolsLoader implements OnApplicationBootstrap {
+export class LlmToolsLoader implements OnModuleInit {
   constructor(
     private readonly discoveryService: DiscoveryService,
     private readonly metadataScanner: MetadataScanner,
@@ -31,70 +28,112 @@ export class LlmToolsLoader implements OnApplicationBootstrap {
     @Inject(MAPPED_TOOLS_TOKEN)
     private readonly mapped: Record<string, MappedToolDefinition>,
     @Inject(MODULE_CONFIG_TOKEN)
-    private readonly moduleOptions: { prefixClassName: boolean },
+    private readonly moduleOptions: LlmToolsModuleOptions,
   ) {}
 
-  onApplicationBootstrap() {
+  onModuleInit() {
     const providers = [
-      ...this.discoveryService.getProviders().filter(providerFilter),
-      ...this.discoveryService.getControllers().filter(providerFilter),
+      ...this.discoveryService.getProviders(),
+      ...this.discoveryService.getControllers(),
     ];
 
+    const prefixClassName = this.moduleOptions.prefixClassName ?? true;
+    const separator = this.moduleOptions.nameSeparator ?? "_";
+
     for (const provider of providers) {
-      const methods = this.metadataScanner.getAllMethodNames(
-        Object.getPrototypeOf(provider.instance),
-      );
+      if (provider.isAlias) continue;
 
-      const definedTools = Object.fromEntries(
-        methods
-          .map((m) => [m, this.reflector.get(TOOLS_METAKEY, provider.instance[m])])
-          .filter(([, v]) => v !== undefined),
-      );
+      const instance: unknown = provider.instance;
+      const prototype: object | null | undefined =
+        instance && typeof instance === "object"
+          ? Object.getPrototypeOf(instance)
+          : provider.metatype?.prototype;
+      if (!prototype || prototype === Object.prototype) continue;
 
-      const paramsData = Object.fromEntries(
-        methods
-          .map((m) => [
-            m,
-            Reflect.getOwnMetadata(TOOL_PARAM_METAKEY, Object.getPrototypeOf(provider.instance), m),
-          ])
-          .filter(([, v]) => v !== undefined),
-      );
+      const methods = this.metadataScanner.getAllMethodNames(prototype);
+      const definedTools = methods
+        .map((methodName) => {
+          const method: unknown = Reflect.get(prototype, methodName);
+          if (typeof method !== "function") return null;
+          const metadata = this.reflector.get<{ description?: string } | undefined>(
+            TOOLS_METAKEY,
+            method,
+          );
+          return metadata !== undefined
+            ? ([methodName, metadata, method as (...args: any[]) => any] as const)
+            : null;
+        })
+        .filter(
+          (entry): entry is readonly [string, { description?: string }, (...args: any[]) => any] =>
+            entry !== null,
+        );
 
-      const defs = Object.entries(definedTools).map(([methodName, options]) => {
-        const params = paramsData[methodName] as Record<string, LlmToolParam>;
-        const m = {
-          name: this.moduleOptions.prefixClassName ? `${provider.name}.${methodName}` : methodName,
-          description: (options as ToolParamOptions)?.description,
+      if (definedTools.length === 0) continue;
+
+      if (provider.scope === Scope.TRANSIENT || !provider.isDependencyTreeStatic()) {
+        throw new Error(
+          `LLM tool provider "${String(provider.name)}" must have a static dependency tree (Scope.DEFAULT).`,
+        );
+      }
+      if (!instance || typeof instance !== "object") {
+        throw new Error(`LLM tool provider "${String(provider.name)}" is not initialized.`);
+      }
+
+      for (const [methodName, options, protoMethod] of definedTools) {
+        const params =
+          (Reflect.getOwnMetadata(TOOL_PARAM_METAKEY, prototype, methodName) as
+            | Record<number, LlmToolParam>
+            | undefined) ?? {};
+
+        const name = prefixClassName
+          ? `${String(provider.name)}${separator}${methodName}`
+          : methodName;
+
+        if (Object.hasOwn(this.mapped, name)) {
+          throw new Error(`Duplicate LLM tool name "${name}".`);
+        }
+
+        const designParamTypes = Reflect.getMetadata("design:paramtypes", prototype, methodName) as
+          | unknown[]
+          | undefined;
+        const boundMethod: unknown = Reflect.get(instance, methodName);
+        const handler =
+          typeof boundMethod === "function"
+            ? (boundMethod as (...args: any[]) => any)
+            : protoMethod;
+        const handlerParamLen = designParamTypes?.length ?? handler.length;
+
+        const mappedParams: Record<string, MappedToolParam> = Object.create(null);
+        for (const [indexKey, param] of Object.entries(params)) {
+          if (
+            !param.name ||
+            FORBIDDEN_PARAM_NAMES.has(param.name) ||
+            Object.hasOwn(mappedParams, param.name)
+          ) {
+            throw new Error(`Invalid or duplicate parameter "${param.name}" in tool "${name}".`);
+          }
+          mappedParams[param.name] = {
+            ...param,
+            paramIndex: Number.parseInt(indexKey, 10),
+          };
+        }
+
+        const definition: LlmToolDefinition = {
+          name,
+          description: options.description,
           parameters: params,
         };
 
-        const paramLengths = Reflect.getMetadata(
-          "design:paramtypes",
-          Object.getPrototypeOf(provider.instance),
-          methodName,
-        ).length;
-        const mappedParams = Object.fromEntries(
-          Object.entries(params).map<[string, MappedToolParam]>(([i, p]) => [
-            p.name,
-            {
-              ...p,
-              paramIndex: Number.parseInt(i),
-            },
-          ]),
-        );
-
-        this.mapped[m.name] = {
-          ...m,
-          handler: provider.instance[methodName],
-          handlerParamLen: paramLengths,
+        this.mapped[name] = {
+          ...definition,
+          handler,
+          handlerParamLen,
           parameters: mappedParams,
-          instance: provider.instance,
+          instance,
         };
 
-        return m;
-      });
-
-      this.container.push(...defs);
+        this.container.push(definition);
+      }
     }
   }
 }
