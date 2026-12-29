@@ -1,22 +1,29 @@
+import { afterAll, beforeAll, describe, expect, it } from "@jest/globals";
+import type { INestApplication } from "@nestjs/common";
+import { DiscoveryModule } from "@nestjs/core";
+import { Test, TestingModule } from "@nestjs/testing";
 import z from "zod";
 import { MAPPED_TOOLS_TOKEN, MODULE_CONFIG_TOKEN, TOOL_CONTAINER_TOKEN } from "../lib/constants";
 import { LlmTool, ToolParam } from "../lib/decorators";
 import { LlmToolsLoader } from "../lib/llm-tools.loader";
-import { DiscoveryModule } from "@nestjs/core";
-import { Test, TestingModule } from "@nestjs/testing";
-import type { LlmToolDefinition } from "../dist";
+import type { LlmToolDefinition } from "../lib/types";
 
 describe("llm-tools.loader", () => {
+  let app: INestApplication;
   let llmToolsLoader: LlmToolsLoader;
   let moduleDef: TestingModule;
 
   beforeAll(async () => {
     class MockToolService {
       @LlmTool("")
-      testTool(@ToolParam() param1: string) {}
+      testTool(@ToolParam() param1: string) {
+        return param1;
+      }
 
       @LlmTool("")
-      testTool2(@ToolParam({ type: z.string(), description: "param1" }) param1: any) {}
+      testTool2(@ToolParam({ type: z.string(), description: "param1" }) param1: any) {
+        return param1;
+      }
     }
     const testModule = await Test.createTestingModule({
       imports: [DiscoveryModule],
@@ -30,8 +37,12 @@ describe("llm-tools.loader", () => {
     }).compile();
     moduleDef = testModule;
     llmToolsLoader = testModule.get(LlmToolsLoader);
-    const app = testModule.createNestApplication();
+    app = testModule.createNestApplication();
     await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
   });
 
   it("should be defined", () => {
@@ -39,9 +50,9 @@ describe("llm-tools.loader", () => {
   });
 
   it("should find defined tools", () => {
-    const container = moduleDef.get(TOOL_CONTAINER_TOKEN);
+    const container = moduleDef.get<LlmToolDefinition[]>(TOOL_CONTAINER_TOKEN);
     expect(container).toHaveLength(2);
-    expect(container[0].name).toBe("MockToolService.testTool");
+    expect(container[0]?.name).toBe("MockToolService_testTool");
   });
 
   it("should acquire param name correctly with decorator applied", () => {

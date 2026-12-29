@@ -1,9 +1,20 @@
 import { SetMetadata } from "@nestjs/common";
 import { TOOLS_METAKEY, TOOL_PARAM_METAKEY } from "./constants";
 import { getParamName } from "./utils";
-import type { ToolParamOptions } from "./types";
+import type { LlmToolParam, ToolParamOptions } from "./types";
 
-export const LlmTool = (description: string) => SetMetadata(TOOLS_METAKEY, { description });
+export const LlmTool = (description: string): MethodDecorator => {
+  const setMeta = SetMetadata(TOOLS_METAKEY, { description });
+  return (target, propertyKey, descriptor) => {
+    if (typeof descriptor.value !== "function") {
+      throw new Error(`@LlmTool can only be applied to methods (${String(propertyKey)}).`);
+    }
+    if (Reflect.hasOwnMetadata(TOOLS_METAKEY, descriptor.value)) {
+      throw new Error(`Duplicate @LlmTool declaration on "${String(propertyKey)}".`);
+    }
+    return setMeta(target, propertyKey, descriptor);
+  };
+};
 
 type PRIMITIVES = "string" | "number" | "boolean";
 const PRIMITIVE_TYPE_MAP: Map<object, PRIMITIVES> = new Map();
@@ -13,10 +24,19 @@ PRIMITIVE_TYPE_MAP.set(Boolean, "boolean");
 
 export const ToolParam = (option?: ToolParamOptions) => {
   return function (target: object, propertyKey: string | symbol, parameterIndex: number) {
-    let meta = Reflect.getOwnMetadata(TOOL_PARAM_METAKEY, target, propertyKey);
-    if (!meta) {
-      meta = {};
-      Reflect.defineMetadata(TOOL_PARAM_METAKEY, meta, target, propertyKey);
+    if (propertyKey === undefined) {
+      throw new Error("@ToolParam can only be applied to method parameters.");
+    }
+
+    const existingMeta =
+      (Reflect.getOwnMetadata(TOOL_PARAM_METAKEY, target, propertyKey) as
+        | Record<number, LlmToolParam>
+        | undefined) ?? {};
+
+    if (Object.hasOwn(existingMeta, parameterIndex)) {
+      throw new Error(
+        `Duplicate @ToolParam at parameter index ${parameterIndex} of "${String(propertyKey)}".`,
+      );
     }
 
     // Try to infer the name using TypeScript if not provided
@@ -28,28 +48,37 @@ export const ToolParam = (option?: ToolParamOptions) => {
     }
 
     // Try to infer the type using reflect-metadata if not provided
-    const designType = Reflect.getMetadata("design:paramtypes", target, propertyKey)[
-      parameterIndex
-    ];
-    if (option?.type == null && !PRIMITIVE_TYPE_MAP.has(designType)) {
-      throw new Error(
-        `Cannot use inferred type ${designType.toString()} except for number, string or boolean`,
-      );
+    let type: LlmToolParam["type"] | undefined = option?.type;
+    if (type == null) {
+      const designTypes = Reflect.getMetadata("design:paramtypes", target, propertyKey) as
+        | unknown[]
+        | undefined;
+      const designType = designTypes?.[parameterIndex];
+      if (!designType || !PRIMITIVE_TYPE_MAP.has(designType as object)) {
+        throw new Error(
+          `Cannot use inferred type ${String(designType)} except for number, string or boolean`,
+        );
+      }
+      type = PRIMITIVE_TYPE_MAP.get(designType as object);
     }
 
-    const type = option?.type ?? PRIMITIVE_TYPE_MAP.get(designType);
     if (!type) {
       throw new Error(
         `Cannot infer parameter type. Please specify the 'type' option in ToolParam for ${target}.${propertyKey.toString()}[${parameterIndex}].`,
       );
     }
 
-    option ??= {};
+    const resolvedParam: LlmToolParam = {
+      ...(option?.description !== undefined ? { description: option.description } : {}),
+      name,
+      type,
+    };
 
-    option.name = name;
-    option.type = type;
-
-    meta[parameterIndex] = option;
-    Reflect.defineMetadata(TOOL_PARAM_METAKEY, meta, target, propertyKey);
+    Reflect.defineMetadata(
+      TOOL_PARAM_METAKEY,
+      { ...existingMeta, [parameterIndex]: resolvedParam },
+      target,
+      propertyKey,
+    );
   };
 };

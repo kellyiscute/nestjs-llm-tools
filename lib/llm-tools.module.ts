@@ -10,6 +10,12 @@ export interface LlmToolsModuleOptions {
    * @default true
    */
   prefixClassName?: boolean;
+  /**
+   * Separator between class name and method name when `prefixClassName` is true.
+   * Defaults to `"_"` for OpenAI / Anthropic tool name compatibility (`^[a-zA-Z0-9_-]{1,64}$`).
+   * @default "_"
+   */
+  nameSeparator?: string;
 }
 
 @Module({})
@@ -29,19 +35,23 @@ export class LlmToolsModule {
   }
 
   static forRoot(options?: LlmToolsModuleOptions) {
-    options = { prefixClassName: true, ...options };
+    const resolvedOptions: Required<LlmToolsModuleOptions> = {
+      prefixClassName: true,
+      nameSeparator: "_",
+      ...options,
+    };
 
     return {
       module: LlmToolsModule,
       imports: [DiscoveryModule],
       providers: [
         ...this.createStateProviders(),
-        { provide: MODULE_CONFIG_TOKEN, useValue: options },
+        { provide: MODULE_CONFIG_TOKEN, useValue: resolvedOptions },
         LlmToolsLoader,
         LlmToolsService,
       ],
       global: true,
-      exports: [LlmToolsService],
+      exports: [LlmToolsService, TOOL_CONTAINER_TOKEN],
     };
   }
 }
